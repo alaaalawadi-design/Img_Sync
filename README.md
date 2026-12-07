@@ -10,6 +10,49 @@ Everything in this repo is a layer **around** the original pipeline. That layer 
 
 ---
 
+## Where it runs and its state
+
+| | Where | State |
+|---|---|---|
+| Reference install | server 22 (57.217.140.22), `/home/administrator/imgsync` | the best run was made here; worker + watchdog in `screen`, resumed by `@reboot` crontab |
+| Inside CYHIA | server .12 (57.217.140.12), **Img Lipsync** tab of the CYHIA tool, `http://57.217.140.12:7860` | live since 2026-11-08; the 5 engine files are byte-identical to this repo's `main` (see [Used in CYHIA](#used-in-cyhia-img-lipsync-tab)) |
+| Server 16 | — | its copy was removed on 2026-11-12 |
+
+Branches: only `main`.
+
+## Quick start (server 22, already installed)
+
+```bash
+ssh administrator@57.217.140.22
+cd /home/administrator/imgsync
+conda activate /home/administrator/miniconda3/envs/longcat-avatar15
+screen -ls                                 # longcat_worker and longcat_watchdog should be listed
+./start_worker.sh                          # only if longcat_worker is missing (never starts a second one)
+
+# 1. find the crop box for the image (the queue does not find it by itself)
+python run_cp_avatar.py --image inputs/me.png --audio inputs/me.wav --plan_only     # prints: crop box: [x0, y0, x1, y1]
+# 2. queue the job with the best settings and that box
+python submit_job.py --image inputs/me.png --audio inputs/me.wav --name me_test --crop_box X0,Y0,X1,Y1 \
+       --quant int8 --lora_multiplier 0.30 --lora_schedule 0.30,0.01,3,0.20 \
+       --paste_mode rect --prompt_file prompt_best.txt
+tail -f logs/worker.log                    # one line per segment: time, LoRA, VRAM, ETA
+cat outputs/me_test/progress.json          # live progress; the video is outputs/me_test/me_test.mp4
+```
+
+Without the queue (loads the models itself, finds the crop box itself, one job). The GPU must be free, so stop
+the queue worker first (`screen -S longcat_worker -X quit`, and the watchdog, which would restart it):
+
+```bash
+python run_cp_avatar.py --image inputs/me.png --audio inputs/me.wav --name me_test \
+       --quant int8 --lora_multiplier 0.30 --lora_schedule 0.30,0.01,3,0.20 \
+       --reencode_continuation --paste_mode rect --resolution 720p --seed 42 --prompt_file prompt_best.txt
+python run_cp_avatar.py --image inputs/me.png --audio inputs/me.wav --seconds 10 --name short_test   # first 10 s only
+```
+
+About 6 minutes per ~3 s segment: 30 s of audio ≈ 1 h, 1 min ≈ 2 h, 5 min ≈ 9.5 h.
+
+---
+
 ## Best configuration (reference run)
 
 The best result so far is `cp_full_gazaman3_gaza_lora0.30_minus0.01x3_min0.20`. It is 6:25 long (121 segments), 1312x704, at 25 fps.
@@ -149,6 +192,34 @@ The tools read credentials from the environment and contain no passwords: `expor
 `SRV_USER`, `EVAL_HOST` and `LOCAL_OUT`).
 
 ---
+
+---
+
+## Used in CYHIA (Img Lipsync tab)
+
+This code is the engine of the **Img Lipsync** tab of the CYHIA tool (server .12, `http://57.217.140.12:7860`).
+Users upload an image and a speech audio file; everything else is fixed to the best run above.
+
+- Code in CYHIA: [`pipelines/lipsync/`](https://github.com/alaaalawadi-design/CYHIA/tree/imglipsync_v2_integrate/pipelines/lipsync)
+  on branch `imglipsync_v2_integrate` (not merged into CYHIA `main` yet).
+- `avatar_worker.py`, `crop_paste.py`, `dit_streaming.py`, `run_cp_avatar.py` and `prompt_best.txt` are copied
+  **unchanged** into `pipelines/lipsync/v2/`; their md5 sums are listed in `pipelines/lipsync/v2/SOURCE.md`.
+  The upstream `LongCat-Video` (`6b3f4b8`), the weights and the `longcat-avatar15` env are mounted read-only.
+
+What is different there, and why:
+
+| Here (server 22) | In CYHIA (server .12) |
+|---|---|
+| one persistent `avatar_worker.py` with a job queue (`submit_job.py`) | `pipelines/lipsync/worker.py` runs `run_cp_avatar.py` **once per job**, so the GPU is empty again between jobs and the tab can share GPU 0 with the other CYHIA tabs |
+| `start_worker.sh` + `watchdog.sh` restart on OOM (exit 75), crash or a hang | the same rules inside `worker.py`: rerun on exit 75 or a signal, kill after 15 min of silence, give up after 4 restarts without a new segment; resumes bit-identically from `resume_state.pt` |
+| crop box given by hand for the best run | automatic crop for every upload (it returns exactly the hand-set box for the best run's image) |
+| `LONGCAT_VRAM_BUDGET_GIB` 29.3 | 28, because other tabs keep a CUDA context on the GPU (placement only: the output is the same) |
+
+Verified 2026-11-08: the same image and a 10 s clip through CYHIA on .12 and through the queue here give a
+**bit-identical** video and audio (252 frames).
+
+**To change the engine:** change it here and commit, then copy the 5 files into CYHIA `pipelines/lipsync/v2/`,
+update the md5 table in `SOURCE.md`, and on .12 run `pipelines/lipsync/up.sh`. Do not edit the copies in CYHIA.
 
 ## Install (one server)
 ```bash
